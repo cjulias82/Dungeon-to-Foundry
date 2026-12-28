@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Dungeon to Foundry</title>
+<title>Donjon to Foundry</title>
 <meta name="claude:search" content="Load a donjon dungeon JSON file, hide or reveal areas and secret doors, then export a player map image and a Foundry VTT macro that creates walls and doors. A map editor on a graph-paper style page.">
 <style>
 :root{--bg:#e8eef0;--ink:#14303a;--line:#9db4bc;--panel:#fff;--on:#0f6f7c;--onink:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -37,9 +37,10 @@ textarea{width:100%;box-sizing:border-box;height:90px;background:var(--panel);co
 <h2>Export</h2>
 <div class="row"><label>Pixels per square <select id="px"><option>50</option><option selected>70</option><option>100</option></select></label>
 <button id="png">Save player image</button><button id="full">Save fully revealed image</button></div>
-<div class="row"><button id="copy">Copy Foundry wall macro</button><button id="savem">Save macro as text file</button></div>
-<textarea id="out" readonly aria-label="Foundry macro" placeholder="The macro appears here when you copy or save it."></textarea>
-<p><b>In Foundry:</b> create a scene with the saved image as its background and set the grid size to your pixels per square. View that scene, make a new <i>script</i> macro, paste, and run it once. Running it again adds a second set of walls.</p>
+<div class="row"><button id="dungeon">Save Foundry dungeon file</button><button id="copy">Copy importer macro</button></div>
+<textarea id="out" readonly aria-label="Foundry importer macro" placeholder="The importer macro appears here when you copy it."></textarea>
+<p><b>Once per world:</b> in Foundry, make a new <i>script</i> macro, paste the importer macro and save it.</p>
+<p><b>For each dungeon:</b> save the dungeon file here, run the macro as GM and pick that file. It creates a new scene with the map and walls already set.</p>
 <script>
 const $=id=>document.getElementById(id),cv=$('c');
 let G,R,C,bit,hidden=new Set(),found=new Set(),tool='area',overlay=true,name='sample',painting=false;
@@ -48,8 +49,11 @@ const has=(i,k)=>(G[i]&bit[k])!==0;
 const isDoor=i=>['door','locked','trapped','secret','portcullis'].some(k=>has(i,k));
 const open=i=>isDoor(i)||has(i,'room')||has(i,'corridor')||has(i,'arch');
 const at=(x,y)=>x<0||y<0||x>=C||y>=R?-1:y*C+x;
-const vis=(i,all)=>i>=0&&open(i)&&(all||(!hidden.has(i)&&!(has(i,'secret')&&!found.has(i))));
+const vis=(i,all)=>i>=0&&open(i)&&(all||(!hidden.has(i)&&!(has(i,'secret')&&!found.has(i)&&behind(i))));
 const horiz=(x,y)=>{const a=at(x-1,y),b=at(x+1,y);return a>=0&&b>=0&&open(a)&&open(b)};
+const around=i=>{const x=i%C,y=i/C|0;return[at(x-1,y),at(x+1,y),at(x,y-1),at(x,y+1)].filter(j=>j>=0&&open(j))};
+// an unfound secret door only shows floor if the side away from the room is visible
+const behind=i=>{const n=around(i).filter(j=>!has(j,'room'));return n.length>0&&n.every(j=>hidden.has(j))};
 const say=t=>$('msg').textContent=t;
 
 function load(d,n){
@@ -74,25 +78,34 @@ function edges(isOpen){
   }
   return out;
 }
-const doorLine=(x,y)=>horiz(x,y)?[x+.5,y,x+.5,y+1]:[x,y+.5,x+1,y+.5];
+function doorLine(x,y){
+  const h=horiz(x,y),room=(a,b)=>{const j=at(a,b);return j>=0&&has(j,'room')};
+  let o=.5;
+  if(has(at(x,y),'secret')){
+    const a=h?room(x-1,y):room(x,y-1),b=h?room(x+1,y):room(x,y+1);
+    if(a!==b)o=a?0:1;
+  }
+  return h?[x+o,y,x+o,y+1]:[x,y+o,x+1,y+o];
+}
 
 function render(ctx,s,all,lines){
   ctx.canvas.width=C*s;ctx.canvas.height=R*s;
   ctx.fillStyle='#17191b';ctx.fillRect(0,0,C*s,R*s);
   const seg=(l,col,w)=>{ctx.strokeStyle=col;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(l[0]*s,l[1]*s);ctx.lineTo(l[2]*s,l[3]*s);ctx.stroke()};
-  const floor=i=>vis(i,all)||(has(i,'secret')&&!hidden.has(i));
   G.forEach((_,i)=>{
-    if(!floor(i))return;
+    if(!vis(i,all))return;
     const x=i%C,y=i/C|0;
     ctx.fillStyle='#d9d3c4';ctx.fillRect(x*s,y*s,s,s);
     ctx.strokeStyle='#aaa393';ctx.lineWidth=1;ctx.strokeRect(x*s,y*s,s,s);
     const st=has(i,'stair_up')?'▲':has(i,'stair_down')?'▼':'';
     if(st){ctx.fillStyle='#222';ctx.font=s*.7+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(st,(x+.5)*s,(y+.5)*s)}
   });
-  edges(floor).forEach(l=>seg(l,'#4a3f35',Math.max(2,s/8)));
+  edges(i=>vis(i,all)).forEach(l=>seg(l,'#4a3f35',Math.max(2,s/8)));
   G.forEach((_,i)=>{
     if(!vis(i,all)||!isDoor(i))return;
-    seg(doorLine(i%C,i/C|0),has(i,'portcullis')?'#555':'#7a4a1f',Math.max(3,s/5));
+    const l=doorLine(i%C,i/C|0);
+    if(!all&&has(i,'secret')&&!found.has(i))return seg(l,'#4a3f35',Math.max(2,s/8));
+    seg(l,has(i,'portcullis')?'#555':'#7a4a1f',Math.max(3,s/5));
   });
   if(lines){
     edges(open).forEach(l=>seg(l,'#e5484d',2));
@@ -152,20 +165,40 @@ function image(all){const c=document.createElement('canvas');render(c.getContext
   c.toBlob(b=>b?save(`${name}-${all?'full':'player'}.png`,b):say('Image too large. Pick fewer pixels per square.'))}
 $('png').onclick=()=>image(false);$('full').onclick=()=>image(true);
 
-function macro(){
-  const w=edges(open).map(l=>[...l,0,0,0]);
-  G.forEach((_,i)=>{if(isDoor(i))w.push([...doorLine(i%C,i/C|0),has(i,'secret')?2:1,has(i,'locked')?2:0,has(i,'portcullis')?1:0])});
-  const m=`const W=${JSON.stringify(w)};
-const s=canvas.grid.size,{sceneX:X,sceneY:Y}=canvas.dimensions;
-await canvas.scene.createEmbeddedDocuments("Wall",W.map(([a,b,c,d,door,ds,see])=>({
-  c:[X+a*s,Y+b*s,X+c*s,Y+d*s].map(Math.round),
-  door,ds,move:20,sound:20,sight:see?0:20,light:see?0:20
-})));
-ui.notifications.info("Added "+W.length+" walls and doors.");`;
-  $('out').value=m;return m;
+function walls(px){
+  const w=edges(open).map(l=>[l,0,0,0]);
+  G.forEach((_,i)=>{if(isDoor(i))w.push([doorLine(i%C,i/C|0),has(i,'secret')?2:1,has(i,'locked')?2:0,has(i,'portcullis')])});
+  return w.map(([l,door,ds,see])=>({c:l.map(n=>Math.round(n*px)),door,ds,move:20,sound:20,sight:see?0:20,light:see?0:20}));
 }
-$('copy').onclick=async()=>{const m=macro();try{await navigator.clipboard.writeText(m);say('Macro copied.')}catch(e){$('out').select();say('Copy the selected text below.')}};
-$('savem').onclick=()=>save(name+'-walls.txt',new Blob([macro()],{type:'text/plain'}));
+$('dungeon').onclick=()=>{
+  const px=+$('px').value,c=document.createElement('canvas');
+  render(c.getContext('2d'),px,false,false);
+  const image=c.toDataURL('image/webp',.92);
+  if(image.length<100)return say('Image too large. Pick fewer pixels per square.');
+  save(name+'-foundry.json',new Blob([JSON.stringify({type:'donjon-dungeon',name,width:C*px,height:R*px,grid:px,image,walls:walls(px)})],{type:'application/json'}));
+};
+const MACRO=`const input=document.createElement("input");
+input.type="file";input.accept=".json";
+input.onchange=async()=>{
+  try{
+    const d=JSON.parse(await input.files[0].text());
+    if(d.type!=="donjon-dungeon")return ui.notifications.error("Pick the dungeon file saved by Donjon to Foundry.");
+    const FP=foundry.applications?.apps?.FilePicker?.implementation??FilePicker;
+    try{await FP.createDirectory("data","dungeons")}catch(e){}
+    const blob=await (await fetch(d.image)).blob();
+    const ext=blob.type.split("/")[1];
+    const file=new File([blob],d.name.replace(/[^a-z0-9-]+/gi,"-")+"-"+Date.now()+"."+ext,{type:blob.type});
+    const up=await FP.upload("data","dungeons",file);
+    const data={name:d.name,width:d.width,height:d.height,padding:0,grid:{type:1,size:d.grid},tokenVision:true,walls:d.walls};
+    if(game.release.generation>=14)data.levels=[{name:"Dungeon",background:{src:up.path}}];
+    else data.background={src:up.path};
+    const scene=await Scene.create(data);
+    await scene.view();
+    ui.notifications.info("Dungeon imported with "+d.walls.length+" walls and doors.");
+  }catch(e){console.error(e);ui.notifications.error("Import failed: "+e.message)}
+};
+input.click();`;
+$('copy').onclick=async()=>{$('out').value=MACRO;try{await navigator.clipboard.writeText(MACRO);say('Macro copied.')}catch(e){$('out').select();say('Copy the selected text below.')}};
 
 // sample: two rooms, a corridor, a door and a secret door
 const S=Array.from({length:9},()=>Array(15).fill(0));
