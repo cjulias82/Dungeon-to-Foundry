@@ -80,15 +80,16 @@ function render(ctx,s,all,lines){
   ctx.canvas.width=C*s;ctx.canvas.height=R*s;
   ctx.fillStyle='#17191b';ctx.fillRect(0,0,C*s,R*s);
   const seg=(l,col,w)=>{ctx.strokeStyle=col;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(l[0]*s,l[1]*s);ctx.lineTo(l[2]*s,l[3]*s);ctx.stroke()};
+  const floor=i=>vis(i,all)||(has(i,'secret')&&!hidden.has(i));
   G.forEach((_,i)=>{
-    if(!vis(i,all) && !(has(i,'secret') && !hidden.has(i)))return;
+    if(!floor(i))return;
     const x=i%C,y=i/C|0;
     ctx.fillStyle='#d9d3c4';ctx.fillRect(x*s,y*s,s,s);
     ctx.strokeStyle='#aaa393';ctx.lineWidth=1;ctx.strokeRect(x*s,y*s,s,s);
     const st=has(i,'stair_up')?'▲':has(i,'stair_down')?'▼':'';
     if(st){ctx.fillStyle='#222';ctx.font=s*.7+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(st,(x+.5)*s,(y+.5)*s)}
   });
-  edges(i=>vis(i,all)).forEach(l=>seg(l,'#4a3f35',Math.max(2,s/8)));
+  edges(floor).forEach(l=>seg(l,'#4a3f35',Math.max(2,s/8)));
   G.forEach((_,i)=>{
     if(!vis(i,all)||!isDoor(i))return;
     seg(doorLine(i%C,i/C|0),has(i,'portcullis')?'#555':'#7a4a1f',Math.max(3,s/5));
