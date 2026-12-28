@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Donjon to Foundry</title>
+<meta name="claude:search" content="Load a donjon dungeon JSON file, hide or reveal areas and secret doors, then export a player map image and a Foundry VTT macro that creates walls and doors. A map editor on a graph-paper style page.">
+<style>
+:root{--bg:#e8eef0;--ink:#14303a;--line:#9db4bc;--panel:#fff;--on:#0f6f7c;--onink:#fff;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0f2229;--ink:#dcebee;--line:#3b5963;--panel:#17313a;--on:#63c3cf;--onink:#06181d;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0f2229;--ink:#dcebee;--line:#3b5963;--panel:#17313a;--on:#63c3cf;--onink:#06181d;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:16px}
+h1{font:700 28px/1.2 Georgia,serif;margin:0 0 4px}
+p{margin:4px 0 12px;max-width:70ch}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+button,.file,select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:6px 12px;cursor:pointer}
+button[aria-pressed=true]{background:var(--on);color:var(--onink);border-color:var(--on)}
+#view{overflow:auto;max-height:70vh;border:2px solid var(--ink);background:#111}
+canvas{display:block;touch-action:none}
+textarea{width:100%;box-sizing:border-box;height:90px;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+</style></head><body>
+<h1>Donjon to Foundry</h1>
+<p>On donjon, download your dungeon’s <b>JSON</b> file and open it here. A small sample map is showing until you do.</p>
+<div class="row"><label class="file">Open donjon JSON <input type="file" id="file" accept=".json,application/json"></label></div>
+<div class="row" id="tools">
+<button data-t="area" aria-pressed="true">Toggle room or corridor</button>
+<button data-t="hide">Paint hidden</button>
+<button data-t="show">Paint visible</button>
+<button data-t="secret">Reveal secret door</button>
+</div>
+<div class="row">
+<button id="all">Show all</button><button id="none">Hide all</button>
+<button id="walls" aria-pressed="true">Wall overlay</button>
+<label>Zoom <input type="range" id="zoom" min="8" max="48" value="20"></label>
+</div>
+<div id="view"><canvas id="c"></canvas></div>
+<p id="msg" role="status"></p>
+<h2>Export</h2>
+<div class="row"><label>Pixels per square <select id="px"><option>50</option><option selected>70</option><option>100</option></select></label>
+<button id="png">Save player image</button><button id="full">Save fully revealed image</button></div>
+<div class="row"><button id="copy">Copy Foundry wall macro</button><button id="savem">Save macro as text file</button></div>
+<textarea id="out" readonly aria-label="Foundry macro" placeholder="The macro appears here when you copy or save it."></textarea>
+<p><b>In Foundry:</b> create a scene with the saved image as its background and set the grid size to your pixels per square. View that scene, make a new <i>script</i> macro, paste, and run it once. Running it again adds a second set of walls.</p>
+<script>
+const $=id=>document.getElementById(id),cv=$('c');
+let G,R,C,bit,hidden=new Set(),found=new Set(),tool='area',overlay=true,name='sample',painting=false;
+const DEF={room:2,corridor:4,aperture:32,arch:65536,door:131072,locked:262144,trapped:524288,secret:1048576,portcullis:2097152,stair_down:4194304,stair_up:8388608};
+const has=(i,k)=>(G[i]&bit[k])!==0;
+const isDoor=i=>['door','locked','trapped','secret','portcullis'].some(k=>has(i,k));
+const open=i=>isDoor(i)||has(i,'room')||has(i,'corridor')||has(i,'arch');
+const at=(x,y)=>x<0||y<0||x>=C||y>=R?-1:y*C+x;
+const vis=(i,all)=>i>=0&&open(i)&&(all||(!hidden.has(i)&&!(has(i,'secret')&&!found.has(i))));
+const horiz=(x,y)=>{const a=at(x-1,y),b=at(x+1,y);return a>=0&&b>=0&&open(a)&&open(b)};
+const say=t=>$('msg').textContent=t;
+
+function load(d,n){
+  if(!Array.isArray(d.cells)||!Array.isArray(d.cells[0]))throw Error('no cells');
+  R=d.cells.length;C=d.cells[0].length;G=d.cells.flat();bit={...DEF,...d.cell_bit};name=n;
+  hidden=new Set();found=new Set();
+  try{const s=JSON.parse(localStorage.getItem('dj:'+n));if(s&&s.size===G.length){hidden=new Set(s.h);found=new Set(s.f)}}catch(e){}
+  draw();say(`${n}: ${C} × ${R} squares.`);
+}
+function keep(){try{localStorage.setItem('dj:'+name,JSON.stringify({size:G.length,h:[...hidden],f:[...found]}))}catch(e){}}
+
+// edges between open and closed squares, merged into long runs
+function edges(isOpen){
+  const out=[];
+  for(const v of [false,true]){
+    const A=v?C:R,B=v?R:C,get=(a,b)=>{const i=v?at(a,b):at(b,a);return i>=0&&isOpen(i)};
+    for(let a=0;a<=A;a++){let s=-1,side=0;
+      for(let b=0;b<=B;b++){
+        const p=b<B&&get(a-1,b),q=b<B&&get(a,b),k=p===q?0:p?1:2;
+        if(k!==side){if(side)out.push(v?[a,s,a,b]:[s,a,b,a]);s=b;side=k}
+      }}
+  }
+  return out;
+}
+const doorLine=(x,y)=>horiz(x,y)?[x+.5,y,x+.5,y+1]:[x,y+.5,x+1,y+.5];
+
+function render(ctx,s,all,lines){
+  ctx.canvas.width=C*s;ctx.canvas.height=R*s;
+  ctx.fillStyle='#17191b';ctx.fillRect(0,0,C*s,R*s);
+  const seg=(l,col,w)=>{ctx.strokeStyle=col;ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(l[0]*s,l[1]*s);ctx.lineTo(l[2]*s,l[3]*s);ctx.stroke()};
+  G.forEach((_,i)=>{
+    if(!vis(i,all))return;
+    const x=i%C,y=i/C|0;
+    ctx.fillStyle='#d9d3c4';ctx.fillRect(x*s,y*s,s,s);
+    ctx.strokeStyle='#aaa393';ctx.lineWidth=1;ctx.strokeRect(x*s,y*s,s,s);
+    const st=has(i,'stair_up')?'▲':has(i,'stair_down')?'▼':'';
+    if(st){ctx.fillStyle='#222';ctx.font=s*.7+'px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(st,(x+.5)*s,(y+.5)*s)}
+  });
+  edges(i=>vis(i,all)).forEach(l=>seg(l,'#4a3f35',Math.max(2,s/8)));
+  G.forEach((_,i)=>{
+    if(!vis(i,all)||!isDoor(i))return;
+    seg(doorLine(i%C,i/C|0),has(i,'portcullis')?'#555':'#7a4a1f',Math.max(3,s/5));
+  });
+  if(lines){
+    edges(open).forEach(l=>seg(l,'#e5484d',2));
+    G.forEach((_,i)=>{if(isDoor(i))seg(doorLine(i%C,i/C|0),has(i,'secret')?'#c65cff':'#1fa8ff',3)});
+    ctx.fillStyle='rgba(20,120,220,.35)';
+    hidden.forEach(i=>ctx.fillRect((i%C)*s,(i/C|0)*s,s,s));
+  }
+}
+const draw=()=>render(cv.getContext('2d'),+$('zoom').value,false,overlay);
+
+function area(start){
+  const key=i=>has(i,'room')?'r'+((G[i]>>6)&1023):isDoor(i)?'d'+i:'c';
+  const k=key(start),seen=new Set([start]),q=[start];
+  while(q.length){const i=q.pop(),x=i%C,y=i/C|0;
+    for(const j of [at(x-1,y),at(x+1,y),at(x,y-1),at(x,y+1)])
+      if(j>=0&&!seen.has(j)&&open(j)&&key(j)===k){seen.add(j);q.push(j)}}
+  return seen;
+}
+function act(e,first){
+  const r=cv.getBoundingClientRect(),s=+$('zoom').value,i=at(Math.floor((e.clientX-r.left)/s),Math.floor((e.clientY-r.top)/s));
+  if(i<0||!open(i))return;
+  if(tool==='hide')hidden.add(i);
+  else if(tool==='show')hidden.delete(i);
+  else if(!first)return;
+  else if(tool==='secret'){
+    if(!has(i,'secret'))return say('That square isn’t a secret door. Secret doors show in purple on the wall overlay.');
+    found.has(i)?found.delete(i):(found.add(i),hidden.delete(i));
+  }else{const a=area(i),off=!hidden.has(i);a.forEach(j=>off?hidden.add(j):hidden.delete(j))}
+  keep();draw();
+}
+cv.onpointerdown=e=>{painting=true;act(e,true)};
+cv.onpointermove=e=>{if(painting)act(e,false)};
+onpointerup=onpointercancel=()=>painting=false;
+
+$('tools').onclick=e=>{const b=e.target.closest('button');if(!b)return;tool=b.dataset.t;
+  for(const x of $('tools').children)x.setAttribute('aria-pressed',x===b);
+  cv.style.touchAction=tool==='hide'||tool==='show'?'none':'auto'};
+cv.style.touchAction='auto';
+$('all').onclick=()=>{hidden.clear();keep();draw()};
+$('none').onclick=()=>{G.forEach((_,i)=>open(i)&&hidden.add(i));found.clear();keep();draw()};
+$('walls').onclick=e=>{overlay=!overlay;e.target.setAttribute('aria-pressed',overlay);draw()};
+$('zoom').oninput=draw;
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;
+  try{load(JSON.parse(await f.text()),f.name.replace(/\.json$/i,''))}
+  catch(x){say('That file isn’t a donjon dungeon JSON. Download the JSON option from donjon and try again.')}
+  e.target.value=''};
+
+const dl=window.claude?.use?window.claude.use('downloads'):Promise.resolve(undefined);
+async function save(filename,data){
+  try{const d=await dl;
+    if(d)await d.save({filename,data});
+    else if(d===undefined){const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click()}
+    else return say('Saving isn’t available in this view.');
+  }catch(e){say('The file wasn’t saved. Try again, or use a smaller pixel size.')}
+}
+function image(all){const c=document.createElement('canvas');render(c.getContext('2d'),+$('px').value,all,false);
+  c.toBlob(b=>b?save(`${name}-${all?'full':'player'}.png`,b):say('Image too large. Pick fewer pixels per square.'))}
+$('png').onclick=()=>image(false);$('full').onclick=()=>image(true);
+
+function macro(){
+  const w=edges(open).map(l=>[...l,0,0,0]);
+  G.forEach((_,i)=>{if(isDoor(i))w.push([...doorLine(i%C,i/C|0),has(i,'secret')?2:1,has(i,'locked')?2:0,has(i,'portcullis')?1:0])});
+  const m=`const W=${JSON.stringify(w)};
+const s=canvas.grid.size,{sceneX:X,sceneY:Y}=canvas.dimensions;
+await canvas.scene.createEmbeddedDocuments("Wall",W.map(([a,b,c,d,door,ds,see])=>({
+  c:[X+a*s,Y+b*s,X+c*s,Y+d*s].map(Math.round),
+  door,ds,move:20,sound:20,sight:see?0:20,light:see?0:20
+})));
+ui.notifications.info("Added "+W.length+" walls and doors.");`;
+  $('out').value=m;return m;
+}
+$('copy').onclick=async()=>{const m=macro();try{await navigator.clipboard.writeText(m);say('Macro copied.')}catch(e){$('out').select();say('Copy the selected text below.')}};
+$('savem').onclick=()=>save(name+'-walls.txt',new Blob([macro()],{type:'text/plain'}));
+
+// sample: two rooms, a corridor, a door and a secret door
+const S=Array.from({length:9},()=>Array(15).fill(0));
+const fill=(x,y,w,h,v)=>{for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++)S[j][i]=v};
+fill(1,1,4,4,2|64);fill(9,3,5,5,2|128);fill(6,2,2,1,4);fill(7,3,1,3,4);
+S[2][5]=131072;S[5][8]=1048576;
+load({cells:S},'sample');
+</script></body></html>
